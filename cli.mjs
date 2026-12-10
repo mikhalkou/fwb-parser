@@ -1,21 +1,23 @@
 #!/usr/bin/env node
-// Try the parser on a file:  node cli.mjs message.fwb [--json] [--fields]
+// Try the parser on a file:  node cli.mjs message.fwb [--json] [--fields] [--save]
 // Reads standard input when no file is given. Run `npm run build` first.
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { parseFwb } from './dist/index.js';
 
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith('--')));
 const files = args.filter((a) => !a.startsWith('--'));
 if (flags.has('--help')) {
-  console.log('Usage: node cli.mjs [file ...] [--json] [--fields]\n  --json    print the whole result as JSON\n  --fields  list every value with its position');
+  console.log('Usage: node cli.mjs [file ...] [--json] [--fields] [--save]\n  --json    print the whole result as JSON\n  --fields  list every value with its position\n  --save    also write the whole result next to each file, as <name>.json');
   process.exit(0);
 }
 
 let failed = false;
 for (const file of files.length ? files : [0]) {
+  if (typeof file === 'string' && file.endsWith('.json')) continue; // an earlier --save result
   const result = parseFwb(readFileSync(file, 'utf8'));
   if (!result.ok) failed = true;
+  if (flags.has('--save') && file !== 0) writeFileSync(file.replace(/\.[^./\\]*$/, '') + '.json', `${JSON.stringify(result, null, 2)}\n`);
   if (flags.has('--json')) {
     console.log(JSON.stringify(result, null, 2));
     continue;

@@ -32,17 +32,79 @@ result.fields.find((f) => f.path === 'quantity.weight');
 // { ref: '2.3.5', path: 'quantity.weight', value: '150.0', line: 2, column: 23, length: 5 }
 ```
 
-## Try it on a file
+## Test it with your own messages
+
+You need Node 20 or later.
 
 ```sh
-npm install && npm run build
-node cli.mjs message.fwb            # summary and issues, with the place in the line
-node cli.mjs message.fwb --fields   # every value with its position
-node cli.mjs message.fwb --json     # the whole result
+git clone https://github.com/mikhalkou/fwb-parser.git
+cd fwb-parser
+npm install
+npm run build
 ```
 
-Several files can be given at once; without a file it reads standard input. The exit code is 1 when
-any message is not ok. Keep real messages out of the repository: `samples/` is ignored by git.
+**1. Put your messages in `samples/`**, one message per file, as plain text and exactly as received.
+Do not tidy them up: a fault in the message is something the parser should report. The file may
+hold only the FWB text, or the text with its header in front. Git ignores this folder, so real
+messages, which contain names, addresses and customs numbers, cannot be committed by accident.
+
+```sh
+mkdir -p samples
+```
+
+**2. Run the parser.**
+
+```sh
+node cli.mjs samples/one.fwb            # one message
+node cli.mjs samples/*                  # all of them
+node cli.mjs samples/* --save           # also write the result next to each: one.fwb -> one.json
+node cli.mjs samples/one.fwb --fields   # every value with its position
+node cli.mjs samples/one.fwb --json     # the whole result on the screen
+node cli.mjs                            # paste a message, then Ctrl+D
+```
+
+The exit code is 1 when any message is not ok.
+
+**3. Read the result.** A message that is fine:
+
+```
+samples/one.fwb: OK - 0 error(s), 0 warning(s)
+  AWB 080-12345675  BRU-WAW  sender BRUFFNS
+  segments: FWB AWB RTG SHP CNE CVD RTD PPD ISU REF
+```
+
+A message with a fault shows each issue with its line and the exact place:
+
+```
+samples/two.fwb: NOT OK - 1 error(s), 0 warning(s)
+  ERROR   INVALID_FORMAT  expected an 8-digit AWB serial number at column 5, found "7654321XBRUW"  [line 2, col 5, ref 2.1.3]
+          080-7654321XBRUWAW/T1K12.5
+              ^
+```
+
+`ref` is the element number in the FWB specification. The codes are listed under [Issues](#issues).
+
+**4. Check what was read.** `OK` means the message follows the format, not that every value landed
+under the right name. Open the `.json` written by `--save` and compare `message` with the text:
+
+- parties: name, address, place, state, country, post code, contacts;
+- the rate lines: pieces, weights, rate class, charge, goods description, dimensions, volume;
+- other charges and the prepaid or collect totals;
+- the sender in `message.sender`, and for a message with a header, `envelope`.
+
+**5. When the parser and you disagree**, it is one of three things:
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| An issue, and the message really breaks the format | The parser is right | Nothing; decide in your own code how strict to be (see [Issues](#issues)) |
+| An issue, but the message is valid | The parser is too strict or wrong | Open an issue |
+| No issue, but a value is missing, cut or under the wrong name | The parser read it wrongly | Open an issue |
+
+For an issue report, give the line of the message that is read wrongly and what you expected.
+Replace names, addresses, phone numbers and reference numbers with made-up ones of the same shape
+first: the repository is public.
+
+The parser's own tests run with `npm test`.
 
 ## What it guarantees
 
