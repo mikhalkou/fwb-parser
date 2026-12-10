@@ -32,6 +32,18 @@ result.fields.find((f) => f.path === 'quantity.weight');
 // { ref: '2.3.5', path: 'quantity.weight', value: '150.0', line: 2, column: 23, length: 5 }
 ```
 
+## Try it on a file
+
+```sh
+npm install && npm run build
+node cli.mjs message.fwb            # summary and issues, with the place in the line
+node cli.mjs message.fwb --fields   # every value with its position
+node cli.mjs message.fwb --json     # the whole result
+```
+
+Several files can be given at once; without a file it reads standard input. The exit code is 1 when
+any message is not ok. Keep real messages out of the repository: `samples/` is ignored by git.
+
 ## What it guarantees
 
 - **Values are the message's own text.** Nothing is trimmed, rounded, re-cased or converted to a
