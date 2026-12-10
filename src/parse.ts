@@ -90,6 +90,8 @@ const OFFICE_ADDRESS = re(/^[A-Z]{3}[A-Z0-9]{4}$/, 'an office address of 7 chara
 // ---------------------------------------------------------------------------------------------
 
 class Ctx {
+  /** Version 16: the name, address and place lines of a party start with a slant, without NAM, ADR, LOC. */
+  unlabelledParties = false;
   fields: FieldEvidence[] = [];
   issues: Issue[] = [];
   constructor(private readonly severities: Record<string, Severity | 'off'>) {}
@@ -246,11 +248,12 @@ export function parseFwb(raw: string, options: ParseOptions = {}): ParseResult {
   msg.version = ctx.take(ft[1], first, '1.3', 'version', digits(1, 3), true);
   ctx.extra(ft, 2, first, '1');
   segments.push({ id: 'FWB', ref: '1', name: 'Standard Message Identification', firstLine: first.no, lastLine: first.no });
-  if (msg.version !== undefined && msg.version !== '17') {
+  if (msg.version !== undefined && msg.version !== '17' && msg.version !== '16') {
     // Another version has another layout: reading on would only report its differences as errors.
-    ctx.error('UNSUPPORTED_VERSION', `FWB version ${msg.version} is not supported, only 17`, first, ft[1]?.col ?? 1, '1.3', 'version');
+    ctx.error('UNSUPPORTED_VERSION', `FWB version ${msg.version} is not supported, only 16 and 17`, first, ft[1]?.col ?? 1, '1.3', 'version');
     return result;
   }
+  ctx.unlabelledParties = msg.version === '16';
 
   // 2. AWB consignment details: the only line without an identifier
   let i = 1;
@@ -515,13 +518,15 @@ function party(ctx: Ctx, lines: Line[], base: '5' | '6' | '9', path: string): Pa
   }
 
   let i = 1;
+  // Version 16 has one unlabelled line each for name, address and place, told apart by position.
+  const bare = ctx.unlabelledParties;
   const block = (id: 'NAM' | 'ADR', key: 'name' | 'address', ref: string) => {
     const line = lines[i];
-    if (!line?.text.startsWith(`${id}/`)) {
-      ctx.issue('error', 'MISSING_FIELD', `${path}.${key} (${id} line) is mandatory and is missing`, head.no, head.off + 1, ref, `${path}.${key}`);
+    if (!line?.text.startsWith(bare ? '/' : `${id}/`)) {
+      ctx.issue('error', 'MISSING_FIELD', `${path}.${key} (${bare ? `${key} line` : `${id} line`}) is mandatory and is missing`, head.no, head.off + 1, ref, `${path}.${key}`);
       return;
     }
-    for (let k = 0; k < 2; k++) {
+    for (let k = 0; k < (bare ? 1 : 2); k++) {
       const l = lines[i];
       if (!l || (k === 0 ? false : !l.text.startsWith('/'))) break;
       const t = toks(l);
@@ -535,7 +540,7 @@ function party(ctx: Ctx, lines: Line[], base: '5' | '6' | '9', path: string): Pa
   block('ADR', 'address', r.address);
 
   const loc = lines[i];
-  if (loc?.text.startsWith('LOC/')) {
+  if (loc?.text.startsWith(bare ? '/' : 'LOC/')) {
     const t = toks(loc);
     const place = ctx.take(t[1], loc, r.place, `${path}.place`, text(17), true);
     if (place !== undefined) p.place = place;
@@ -544,7 +549,7 @@ function party(ctx: Ctx, lines: Line[], base: '5' | '6' | '9', path: string): Pa
     ctx.extra(t, 3, loc, r.place);
     i++;
   } else {
-    ctx.issue('error', 'MISSING_FIELD', `${path}.place (LOC line) is mandatory and is missing`, head.no, head.off + 1, r.place, `${path}.place`);
+    ctx.issue('error', 'MISSING_FIELD', `${path}.place (${bare ? 'place' : 'LOC'} line) is mandatory and is missing`, head.no, head.off + 1, r.place, `${path}.place`);
   }
 
   const coded = lines[i];

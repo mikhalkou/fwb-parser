@@ -146,12 +146,34 @@ describe('failures are reported, never guessed around', () => {
   });
 
   it('rejects another version', () => {
-    const r = parseFwb(FULL.replace('FWB/17', 'FWB/16'));
+    const r = parseFwb(FULL.replace('FWB/17', 'FWB/15'));
     expect(r.ok).toBe(false);
     expect(r.issues[0]).toMatchObject({ code: 'UNSUPPORTED_VERSION', line: 1, column: 5, ref: '1.3' });
     expect(r.issues).toHaveLength(1);
-    expect(r.message.version).toBe('16');
+    expect(r.message.version).toBe('15');
     expect(r.message.awb).toBeUndefined();
+  });
+
+  it('reads version 16, where party lines have no NAM, ADR, LOC labels', () => {
+    const v16 = MINIMAL.replace('FWB/17', 'FWB/16').replace(/^(NAM|ADR|LOC)\//gm, '/').replace('/KRAKOW', '/KRAKOW/MA');
+    const r = parseFwb(v16);
+    expect(r.issues).toEqual([]);
+    expect(r.ok).toBe(true);
+    expect(r.message.version).toBe('16');
+    expect(r.message.shipper).toMatchObject({ name: ['FLANDERS LAB SUPPLIES'], address: ['KERKSTRAAT 4'], place: 'GENT', country: 'BE' });
+    expect(r.message.consignee).toMatchObject({ name: ['INSTYTUT BADAWCZY'], place: 'KRAKOW', state: 'MA', country: 'PL' });
+    for (const f of r.fields) expect(r.raw.split('\n')[f.line - 1]?.slice(f.column - 1, f.column - 1 + f.length)).toBe(f.value);
+  });
+
+  it('does not accept version 17 labels in version 16, nor the reverse', () => {
+    expect(parseFwb(MINIMAL.replace('FWB/17', 'FWB/16')).ok).toBe(false);
+    expect(parseFwb(MINIMAL.replace(/^(NAM|ADR|LOC)\//gm, '/')).ok).toBe(false);
+  });
+
+  it('reports a missing party line in version 16', () => {
+    const v16 = MINIMAL.replace('FWB/17', 'FWB/16').replace(/^(NAM|ADR|LOC)\//gm, '/').replace('/GENT\n', '');
+    const r = parseFwb(v16);
+    expect(r.ok).toBe(false);
   });
 
   it.each(['RTG', 'SHP', 'CNE', 'CVD', 'RTD', 'ISU', 'REF'])('reports the missing mandatory segment %s', (id) => {

@@ -1,6 +1,6 @@
 # fwb-parser
 
-Reads an IATA Cargo-IMP **FWB version 17** message (air waybill data) into a typed object, and says
+Reads an IATA Cargo-IMP **FWB** message (air waybill data, versions 17 and 16) into a typed object, and says
 exactly where every value came from and what is wrong with the message.
 
 It is a parser only. It knows the syntax of the message as the Cargo-IMP manual defines it. It knows
@@ -61,7 +61,7 @@ any message is not ok. Keep real messages out of the repository: `samples/` is i
 | Code | Severity | Meaning |
 | --- | --- | --- |
 | `NOT_FWB` | error | No line starts with `FWB/` |
-| `UNSUPPORTED_VERSION` | error | The version is not 17 |
+| `UNSUPPORTED_VERSION` | error | The version is not 16 or 17 |
 | `MISSING_SEGMENT` | error | A mandatory segment is absent |
 | `MISSING_FIELD` | error | A mandatory element is absent |
 | `INVALID_FORMAT` | error | A value does not match its character format or code list |
@@ -88,13 +88,18 @@ parseFwb(text, { severities: { AWB_CHECK_DIGIT: 'error', TEXT_CHARSET: 'off' } }
 
 ## Scope and limits
 
-- All 29 segments of FWB/17 are read. Other versions are rejected.
+- All 29 segments of FWB/17 are read.
+- FWB/16 is read with one known difference: the name, address and place lines of the shipper,
+  consignee and also-notify party carry no `NAM`, `ADR`, `LOC` label and are told apart by position,
+  one line each. This was built from real version 16 messages, not from the version 16
+  specification; any other difference between the versions is not handled. Element references
+  (`ref`) are those of version 17 in both cases.
 - Lines before `FWB/17` are read on a best-effort basis as a header, in one of two layouts: a Type B
   header (priority, recipients, originator, date-time group), or `=NAME` sections as a message
   gateway writes them (`=HEADER` with `RCV,<time>`, `=PRIORITY`, `=DESTINATION ..`, `=ORIGIN`,
   `=MSGID`, `=SMI`, `=TEXT`). Neither is part of the FWB specification; the second was built from a
   single sample. Header values are not validated and never make a message not ok.
-- For another version the only issue is `UNSUPPORTED_VERSION` and nothing else is read.
+- For any other version the only issue is `UNSUPPORTED_VERSION` and nothing else is read.
 - Code lists are checked only where the specification fixes them in the FWB chapter (weight, volume
   and dimension units, prepaid/collect, months). Airports, carriers, currencies, countries, special
   handling codes and charge codes are checked for format, not against a list.
