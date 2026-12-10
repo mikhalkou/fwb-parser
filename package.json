@@ -2,7 +2,7 @@
   "name": "fwb-parser",
   "version": "0.1.0",
   "description": "Parser for IATA Cargo-IMP FWB (air waybill data) messages, version 17, with field-level evidence",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
