@@ -221,7 +221,10 @@ export function parseFwb(raw: string, options: ParseOptions = {}): ParseResult {
   const result: ParseResult = { ok: false, raw, message: msg, fields: ctx.fields, segments, issues: ctx.issues };
 
   const lines = readLines(raw);
-  const start = lines.findIndex((l) => /^FWB(\/|$)/.test(l.text));
+  // The identification line is "FWB/<version>". A gateway header may hold a bare "FWB" (message
+  // type) or another "FWB/.." tag before it, so a line with a numeric version wins.
+  let start = lines.findIndex((l) => /^FWB\/[0-9]{1,3}$/.test(l.text));
+  if (start < 0) start = lines.findIndex((l) => /^FWB(\/|$)/.test(l.text));
   if (start < 0) {
     ctx.issue('error', 'NOT_FWB', 'no line starting with "FWB/" was found', lines[0]?.no ?? 0, 1, '1.1');
     return result;
@@ -244,7 +247,9 @@ export function parseFwb(raw: string, options: ParseOptions = {}): ParseResult {
   ctx.extra(ft, 2, first, '1');
   segments.push({ id: 'FWB', ref: '1', name: 'Standard Message Identification', firstLine: first.no, lastLine: first.no });
   if (msg.version !== undefined && msg.version !== '17') {
+    // Another version has another layout: reading on would only report its differences as errors.
     ctx.error('UNSUPPORTED_VERSION', `FWB version ${msg.version} is not supported, only 17`, first, ft[1]?.col ?? 1, '1.3', 'version');
+    return result;
   }
 
   // 2. AWB consignment details: the only line without an identifier
@@ -333,6 +338,7 @@ function isContinuation(line: Line): boolean {
 /** Reads the address lines in front of the message, when they look like a Type B header. */
 function readEnvelope(lines: Line[]): Envelope {
   const envelope: Envelope = { lines: lines.map((l) => l.text) };
+  if (lines.some((l) => l.text.startsWith('='))) return readSections(lines, envelope);
   for (const line of lines) {
     const to = /^(Q[A-Z])((?:\s+[A-Z0-9]{7})+)$/.exec(line.text);
     if (to && !envelope.recipients) {
@@ -346,6 +352,33 @@ function readEnvelope(lines: Line[]): Envelope {
       if (from[2]) envelope.dateTimeGroup = from[2];
     }
   }
+  return envelope;
+}
+
+/**
+ * Reads a header made of `=NAME` section lines (`=HEADER`, `=PRIORITY`, `=ORIGIN`, `=MSGID`, `=SMI`,
+ * `=TEXT`), as a message gateway writes it around the FWB text.
+ */
+function readSections(lines: Line[], envelope: Envelope): Envelope {
+  const sections: Record<string, string[]> = {};
+  let current: string[] | undefined;
+  for (const line of lines) {
+    if (line.text.startsWith('=')) {
+      current = sections[line.text.slice(1).trim()] ??= [];
+    } else if (current && line.text !== '') {
+      current.push(line.text);
+    }
+  }
+  envelope.sections = sections;
+  const first = (name: string) => sections[name]?.[0];
+  const received = sections.HEADER?.map((l) => /^RCV,(.+)$/.exec(l)?.[1]).find((v) => v !== undefined);
+  if (received) envelope.received = received.trim();
+  if (first('PRIORITY')) envelope.priority = first('PRIORITY') as string;
+  const destinations = Object.entries(sections).filter(([name]) => name.startsWith('DESTINATION')).flatMap(([, v]) => v);
+  if (destinations.length) envelope.recipients = destinations.map((l) => l.slice(l.indexOf(',') + 1));
+  if (first('ORIGIN')) envelope.origin = first('ORIGIN') as string;
+  if (first('MSGID')) envelope.messageId = first('MSGID') as string;
+  if (first('SMI')) envelope.messageType = first('SMI') as string;
   return envelope;
 }
 

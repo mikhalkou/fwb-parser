@@ -21,7 +21,7 @@ result.message;   // the parsed message; never apply it without checking `ok`
 result.fields;    // one entry per value: ref, path, value, line, column, length
 result.issues;    // what is wrong: severity, code, message, ref, path, line, column
 result.segments;  // which segment sits on which lines
-result.envelope;  // address lines found before "FWB/17", if any
+result.envelope;  // header found before "FWB/17", if any: origin, message id, time received
 result.raw;       // the text exactly as given
 ```
 
@@ -89,9 +89,12 @@ parseFwb(text, { severities: { AWB_CHECK_DIGIT: 'error', TEXT_CHARSET: 'off' } }
 ## Scope and limits
 
 - All 29 segments of FWB/17 are read. Other versions are rejected.
-- The address lines before `FWB/17` are read on a best-effort basis as a Type B header (priority,
-  recipients, originator, date-time group). That layout is an assumption, not part of the FWB
-  specification, and has not been checked against real traffic.
+- Lines before `FWB/17` are read on a best-effort basis as a header, in one of two layouts: a Type B
+  header (priority, recipients, originator, date-time group), or `=NAME` sections as a message
+  gateway writes them (`=HEADER` with `RCV,<time>`, `=PRIORITY`, `=DESTINATION ..`, `=ORIGIN`,
+  `=MSGID`, `=SMI`, `=TEXT`). Neither is part of the FWB specification; the second was built from a
+  single sample. Header values are not validated and never make a message not ok.
+- For another version the only issue is `UNSUPPORTED_VERSION` and nothing else is read.
 - Code lists are checked only where the specification fixes them in the FWB chapter (weight, volume
   and dimension units, prepaid/collect, months). Airports, carriers, currencies, countries, special
   handling codes and charge codes are checked for format, not against a list.

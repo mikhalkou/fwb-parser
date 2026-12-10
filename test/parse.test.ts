@@ -115,6 +115,23 @@ describe('envelope', () => {
     expect(r.message.awb?.number).toBe('080-12345675');
   });
 
+  it('reads a header made of =NAME sections', () => {
+    const header = '=HEADER\nRCV,2026/12/08 10:31\n=PRIORITY\nQD\n=DESTINATION TYPE B\nSTX,WAWFMLO\nSTX,WAWKKLO\n=ORIGIN\nBRUFFNS\n=MSGID\n20261208103100\n=SMI\nFWB\n=TEXT\nFWB/FHL\n';
+    const r = parseFwb(header + FULL);
+    expect(r.issues).toEqual([]);
+    expect(r.message.awb?.number).toBe('080-12345675');
+    expect(r.envelope).toMatchObject({
+      received: '2026/12/08 10:31',
+      priority: 'QD',
+      recipients: ['WAWFMLO', 'WAWKKLO'],
+      origin: 'BRUFFNS',
+      messageId: '20261208103100',
+      messageType: 'FWB',
+    });
+    expect(r.envelope?.sections?.TEXT).toEqual(['FWB/FHL']);
+    for (const f of r.fields) expect(r.raw.split('\n')[f.line - 1]?.slice(f.column - 1, f.column - 1 + f.length)).toBe(f.value);
+  });
+
   it('is absent when the text starts with FWB', () => {
     expect(parseFwb(FULL).envelope).toBeUndefined();
   });
@@ -132,6 +149,9 @@ describe('failures are reported, never guessed around', () => {
     const r = parseFwb(FULL.replace('FWB/17', 'FWB/16'));
     expect(r.ok).toBe(false);
     expect(r.issues[0]).toMatchObject({ code: 'UNSUPPORTED_VERSION', line: 1, column: 5, ref: '1.3' });
+    expect(r.issues).toHaveLength(1);
+    expect(r.message.version).toBe('16');
+    expect(r.message.awb).toBeUndefined();
   });
 
   it.each(['RTG', 'SHP', 'CNE', 'CVD', 'RTD', 'ISU', 'REF'])('reports the missing mandatory segment %s', (id) => {

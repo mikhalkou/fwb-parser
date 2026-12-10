@@ -45,6 +45,14 @@ export interface Envelope {
   /** Address of the sending office, from the `.XXXXXXX` line. */
   origin?: string;
   dateTimeGroup?: string;
+  /** From a `=NAME` sectioned header: the lines of every section, by section name. */
+  sections?: Record<string, string[]>;
+  /** Time of receipt as the gateway wrote it (`RCV,` in `=HEADER`), not converted. */
+  received?: string;
+  /** Message identifier given by the gateway (`=MSGID`). */
+  messageId?: string;
+  /** Message type given by the gateway (`=SMI`). */
+  messageType?: string;
 }
 
 export interface Party {
