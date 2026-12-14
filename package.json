@@ -1,6 +1,6 @@
 {
   "name": "fwb-parser",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Parser for IATA Cargo-IMP FWB (air waybill data) messages, versions 17 and 16, with field-level evidence",
   "license": "MIT",
   "private": true,

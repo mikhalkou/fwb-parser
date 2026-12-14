@@ -191,6 +191,9 @@ export interface ParseOptions {
   /**
    * Overrides the severity of an issue code, or switches it off, e.g. `{ TEXT_CHARSET: 'error' }`.
    * Lets the caller's rule set, not the parser, decide how strict a finding is.
+   * A key may also name the place: `'MISSING_FIELD:shipper.address'`. The place is the issue's
+   * `path`, or its `ref` when it has no path, with list positions written as `[]`
+   * (`'MISSING_FIELD:shipper.contacts[].id'`). A key with a place wins over the bare code.
    */
   severities?: Record<string, Severity | 'off'>;
 }

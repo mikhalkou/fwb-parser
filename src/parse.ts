@@ -97,7 +97,9 @@ class Ctx {
   constructor(private readonly severities: Record<string, Severity | 'off'>) {}
 
   issue(severity: Severity, code: string, message: string, line: number, column: number, ref?: string, path?: string) {
-    const chosen = this.severities[code] ?? severity;
+    // The most specific setting wins: the code at a place (`MISSING_FIELD:shipper.address`), then the code.
+    const where = (path ?? ref)?.replace(/\[[0-9]+\]/g, '[]');
+    const chosen = (where === undefined ? undefined : this.severities[`${code}:${where}`]) ?? this.severities[code] ?? severity;
     if (chosen === 'off') return;
     const issue: Issue = { severity: chosen, code, message, line, column };
     if (ref) issue.ref = ref;
@@ -203,6 +205,27 @@ const INNER_IDS = new Set(['NAM', 'ADR', 'LOC']);
 // Entry point
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Severity settings for a caller that wants to go on with messages as senders really write them.
+ * Each entry is a fault after which every value that was read is still certain and no data of the
+ * message was left unread; the fault is still reported, as a warning. It is a starting point: which
+ * faults a message may have is a business decision.
+ */
+export const TOLERANT_SEVERITIES: Readonly<Record<string, Severity>> = Object.freeze({
+  DUPLICATE_OTHER_CHARGE: 'warning',
+  'MISSING_FIELD:shipper.address': 'warning',
+  'MISSING_FIELD:shipper.place': 'warning',
+  'MISSING_FIELD:consignee.address': 'warning',
+  'MISSING_FIELD:consignee.place': 'warning',
+  'MISSING_FIELD:alsoNotify.address': 'warning',
+  'MISSING_FIELD:alsoNotify.place': 'warning',
+  'MISSING_FIELD:agent.place': 'warning',
+  'MISSING_FIELD:sender.airport': 'warning',
+  'MISSING_FIELD:shipper.contacts[].id': 'warning',
+  'MISSING_FIELD:consignee.contacts[].id': 'warning',
+  'MISSING_FIELD:alsoNotify.contacts[].id': 'warning',
+});
+
 export function parseFwb(raw: string, options: ParseOptions = {}): ParseResult {
   const severities: Record<string, Severity | 'off'> = { ...(options.severities ?? {}) };
   if (options.awbCheckDigit && !severities.AWB_CHECK_DIGIT) severities.AWB_CHECK_DIGIT = options.awbCheckDigit;
@@ -229,6 +252,12 @@ export function parseFwb(raw: string, options: ParseOptions = {}): ParseResult {
   if (start < 0) start = lines.findIndex((l) => /^FWB(\/|$)/.test(l.text));
   if (start < 0) {
     ctx.issue('error', 'NOT_FWB', 'no line starting with "FWB/" was found', lines[0]?.no ?? 0, 1, '1.1');
+    return result;
+  }
+  // A reply (FMA, FNA) quotes the first lines of the FWB it answers: that is not an FWB to read.
+  const reply = lines.slice(0, Math.max(start, 0)).find((l) => /^(FMA|FNA)(\/|$)/.test(l.text));
+  if (reply) {
+    ctx.issue('error', 'NOT_FWB', `this is an ${reply.text.slice(0, 3)} reply that quotes an FWB, not an FWB`, reply.no, reply.off + 1, '1.1');
     return result;
   }
   if (start > 0) result.envelope = readEnvelope(lines.slice(0, start));
@@ -509,7 +538,13 @@ function party(ctx: Ctx, lines: Line[], base: '5' | '6' | '9', path: string): Pa
       : { name: `${base}.4.3`, address: `${base}.5.3`, place: `${base}.6.3`, state: `${base}.6.5`, country: `${base}.7.2`, post: `${base}.7.4`, contactId: `${base}.8.2`, contactNo: `${base}.8.4`, coded: `${base}.7` };
   const head = lines[0] as Line;
   const ht = toks(head);
-  if (base === '9') {
+  // Version 16 gives the name of the notify party on the NFY line itself.
+  const nameOnHead = base === '9' && ctx.unlabelledParties && ht[1] !== undefined && ht[1].text !== '';
+  if (nameOnHead) {
+    const value = ctx.take(ht[1], head, r.name, `${path}.name[0]`, text(35), true);
+    if (value !== undefined) p.name.push(value);
+    ctx.extra(ht, 2, head, r.name);
+  } else if (base === '9') {
     ctx.extra(ht, 1, head, base);
   } else {
     const account = ctx.take(ht[1], head, `${base}.2.2`, `${path}.accountNumber`, text(14));
@@ -517,43 +552,17 @@ function party(ctx: Ctx, lines: Line[], base: '5' | '6' | '9', path: string): Pa
     ctx.extra(ht, 2, head, base);
   }
 
-  let i = 1;
-  // Version 16 has one unlabelled line each for name, address and place, told apart by position.
-  const bare = ctx.unlabelledParties;
-  const block = (id: 'NAM' | 'ADR', key: 'name' | 'address', ref: string) => {
-    const line = lines[i];
-    if (!line?.text.startsWith(bare ? '/' : `${id}/`)) {
-      ctx.issue('error', 'MISSING_FIELD', `${path}.${key} (${bare ? `${key} line` : `${id} line`}) is mandatory and is missing`, head.no, head.off + 1, ref, `${path}.${key}`);
-      return;
-    }
-    for (let k = 0; k < (bare ? 1 : 2); k++) {
-      const l = lines[i];
-      if (!l || (k === 0 ? false : !l.text.startsWith('/'))) break;
-      const t = toks(l);
-      const value = ctx.take(t[1], l, ref, `${path}.${key}[${k}]`, text(35), true);
-      if (value !== undefined) p[key].push(value);
-      ctx.extra(t, 2, l, ref);
-      i++;
-    }
-  };
-  block('NAM', 'name', r.name);
-  block('ADR', 'address', r.address);
-
-  const loc = lines[i];
-  if (loc?.text.startsWith(bare ? '/' : 'LOC/')) {
+  const missing = (key: 'name' | 'address' | 'place' | 'country', what: string, ref: string) =>
+    ctx.issue('error', 'MISSING_FIELD', `${path}.${key} (${what}) is mandatory and is missing`, head.no, head.off + 1, ref, `${path}.${key}`);
+  const readPlace = (loc: Line) => {
     const t = toks(loc);
     const place = ctx.take(t[1], loc, r.place, `${path}.place`, text(17), true);
     if (place !== undefined) p.place = place;
     const state = ctx.take(t[2], loc, r.state, `${path}.state`, text(9));
     if (state !== undefined) p.state = state;
     ctx.extra(t, 3, loc, r.place);
-    i++;
-  } else {
-    ctx.issue('error', 'MISSING_FIELD', `${path}.place (${bare ? 'place' : 'LOC'} line) is mandatory and is missing`, head.no, head.off + 1, r.place, `${path}.place`);
-  }
-
-  const coded = lines[i];
-  if (coded?.text.startsWith('/')) {
+  };
+  const readCoded = (coded: Line) => {
     const t = toks(coded);
     const country = ctx.take(t[1], coded, r.country, `${path}.country`, COUNTRY, true);
     if (country !== undefined) p.country = country;
@@ -568,9 +577,92 @@ function party(ctx: Ctx, lines: Line[], base: '5' | '6' | '9', path: string): Pa
     if (coded.text.length > 69) {
       ctx.error('LENGTH_EXCEEDED', `coded location and contact details of ${path} exceed 69 characters`, coded, coded.off + 70, r.coded);
     }
+  };
+
+  // Version 16 has one unlabelled line each for name, address and place, told apart by position,
+  // then the coded location line.
+  if (ctx.unlabelledParties) {
+    const slots: ('name' | 'address' | 'place')[] = nameOnHead ? ['address', 'place'] : ['name', 'address', 'place'];
+    const rest = lines.slice(1);
+    let before = rest.slice(0, slots.length);
+    let coded = rest[slots.length];
+    const last = rest[rest.length - 1];
+    // A line is missing. The coded location line is then known by its place (the last line) and its
+    // shape (it starts with a two-letter country code), so that it is not read as a place.
+    if (rest.length <= slots.length) {
+      const lastIsCoded = last !== undefined && /^\/[A-Z]{2}(\/|$)/.test(last.text);
+      before = lastIsCoded ? rest.slice(0, -1) : rest;
+      coded = lastIsCoded ? last : undefined;
+    }
+    let slot = 0;
+    for (const line of before) {
+      if (!line.text.startsWith('/')) {
+        // NAM, ADR and LOC labels belong to version 17.
+        ctx.error('UNEXPECTED_LINE', `line "${line.text}" has a label that version 16 does not use`, line, line.off + 1, base);
+        slot++;
+        continue;
+      }
+      const t = toks(line);
+      // Only the place line has a second element (the state), so such a line is the place line and
+      // the lines that should stand before it are the missing ones.
+      if (before.length < slots.length && t.length >= 3) {
+        for (; slots[slot] !== undefined && slots[slot] !== 'place'; slot++) {
+          const key = slots[slot] as 'name' | 'address';
+          missing(key, `${key} line`, r[key]);
+        }
+      }
+      const key = slots[slot++];
+      if (key === 'place') readPlace(line);
+      else if (key !== undefined) {
+        const value = ctx.take(t[1], line, r[key], `${path}.${key}[0]`, text(35), true);
+        if (value !== undefined) p[key].push(value);
+        ctx.extra(t, 2, line, r[key]);
+      }
+    }
+    for (; slot < slots.length; slot++) {
+      const key = slots[slot] as 'name' | 'address' | 'place';
+      missing(key, `${key} line`, r[key]);
+    }
+    if (coded) readCoded(coded);
+    else missing('country', 'coded location line', r.country);
+    ctx.leftover(lines, 1 + before.length + (coded ? 1 : 0), base, path);
+    return p;
+  }
+
+  let i = 1;
+  const block = (id: 'NAM' | 'ADR', key: 'name' | 'address', ref: string) => {
+    const line = lines[i];
+    if (!line?.text.startsWith(`${id}/`)) {
+      missing(key, `${id} line`, ref);
+      return;
+    }
+    for (let k = 0; k < 2; k++) {
+      const l = lines[i];
+      if (!l || (k === 0 ? false : !l.text.startsWith('/'))) break;
+      const t = toks(l);
+      const value = ctx.take(t[1], l, ref, `${path}.${key}[${k}]`, text(35), true);
+      if (value !== undefined) p[key].push(value);
+      ctx.extra(t, 2, l, ref);
+      i++;
+    }
+  };
+  block('NAM', 'name', r.name);
+  block('ADR', 'address', r.address);
+
+  const loc = lines[i];
+  if (loc?.text.startsWith('LOC/')) {
+    readPlace(loc);
     i++;
   } else {
-    ctx.issue('error', 'MISSING_FIELD', `${path}.country (coded location line) is mandatory and is missing`, head.no, head.off + 1, r.country, `${path}.country`);
+    missing('place', 'LOC line', r.place);
+  }
+
+  const coded = lines[i];
+  if (coded?.text.startsWith('/')) {
+    readCoded(coded);
+    i++;
+  } else {
+    missing('country', 'coded location line', r.country);
   }
   ctx.leftover(lines, i, base, path);
   return p;
@@ -777,9 +869,10 @@ function rateDescription(ctx: Ctx, msg: FwbMessage, lines: Line[]) {
         if (value !== undefined) rl.rateClass = value;
         k++;
       } else if (/^S[A-Z0-9]/.test(v)) {
-        // Either a commodity item number, or a class rate as a rate class and a percentage (N100).
+        // A commodity item number (4 to 7 digits), a ULD rate class type (a digit and up to two
+        // letters, 2BG) or a class rate as a rate class and a percentage (N100).
         once('commodityItemNumber', tok, '12.6.3');
-        const fmt = re(/^([0-9]{4,7}|[A-Z][0-9]{1,3})$/, 'a commodity item number of 4 to 7 digits, or a rate class and a percentage');
+        const fmt = re(/^([0-9]{4,7}|[0-9][A-Z]{0,2}|[A-Z][0-9]{1,3})$/, 'a commodity item number of 4 to 7 digits, a ULD rate class type, or a rate class and a percentage');
         const value = ctx.take(sub(tok, 1), line, '12.6.3', `${path}.commodityItemNumber`, fmt, true);
         if (value !== undefined) rl.commodityItemNumber = value;
         k++;

@@ -122,7 +122,7 @@ The parser's own tests run with `npm test`.
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
-| `NOT_FWB` | error | No line starts with `FWB/` |
+| `NOT_FWB` | error | No line starts with `FWB/`, or the text is an FMA or FNA reply that quotes an FWB |
 | `UNSUPPORTED_VERSION` | error | The version is not 16 or 17 |
 | `MISSING_SEGMENT` | error | A mandatory segment is absent |
 | `MISSING_FIELD` | error | A mandatory element is absent |
@@ -148,13 +148,39 @@ The caller can change the severity of any code, or switch it off:
 parseFwb(text, { severities: { AWB_CHECK_DIGIT: 'error', TEXT_CHARSET: 'off' } });
 ```
 
+A key may name the place as well, and then applies there only. The place is the issue's `path`, or
+its `ref` when it has no path, with list positions written as `[]`. A key with a place wins over
+the bare code:
+
+```ts
+parseFwb(text, { severities: { 'MISSING_FIELD:shipper.address': 'warning', 'MISSING_FIELD:shipper.contacts[].id': 'off' } });
+```
+
+### Messages as senders really write them
+
+Senders break the format in a few recurring ways: no street address, no place, the same other
+charge twice, a contact number without its identifier. `TOLERANT_SEVERITIES` turns exactly those
+into warnings. Each is a fault after which every value that was read is still certain and nothing
+in the message was left unread; a fault that leaves data unread (a line that belongs nowhere, data
+after the last element) stays an error. It is a starting point: which faults a message may have is
+a business decision.
+
+```ts
+import { parseFwb, TOLERANT_SEVERITIES } from 'fwb-parser';
+parseFwb(text, { severities: { ...TOLERANT_SEVERITIES, AWB_CHECK_DIGIT: 'error' } });
+```
+
 ## Scope and limits
 
 - All 29 segments of FWB/17 are read.
 - FWB/16 is read with one known difference: the name, address and place lines of the shipper,
   consignee and also-notify party carry no `NAM`, `ADR`, `LOC` label and are told apart by position,
-  one line each. This was built from real version 16 messages, not from the version 16
-  specification; any other difference between the versions is not handled. Element references
+  one line each, and the name of the also-notify party stands on the `NFY` line. When one of those
+  lines is missing, the coded location line is still found (it is the last line and starts with a
+  country code), and a line with a state is taken as the place line; a single line of text between
+  the name and the country is read as the address, as its position says. This was built from real
+  version 16 messages, not from the version 16 specification; any other difference between the
+  versions is not handled. Element references
   (`ref`) are those of version 17 in both cases.
 - Lines before `FWB/17` are read on a best-effort basis as a header, in one of two layouts: a Type B
   header (priority, recipients, originator, date-time group), or `=NAME` sections as a message

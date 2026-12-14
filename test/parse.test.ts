@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { parseFwb } from '../src/index.js';
+import { parseFwb, TOLERANT_SEVERITIES } from '../src/index.js';
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const FULL = fixture('valid-full.fwb');
@@ -409,6 +409,61 @@ describe('less common segments', () => {
     expect(codes(`${MINIMAL.trimEnd()}\nCOI/N/12.50\n`)).toEqual(['error:CONDITION_NOT_MET']);
     expect(codes(`${MINIMAL.trimEnd()}\nOCI////TEXT ONLY\n`)).toEqual(['error:CONDITION_NOT_MET']);
     expect(codes(`${MINIMAL.trimEnd()}\nOCI/PL/IMP/M\n`)).toEqual(['error:MISSING_FIELD']);
+  });
+});
+
+describe('messages as senders really write them', () => {
+  const V16 = MINIMAL.replace('FWB/17', 'FWB/16').replace(/^(NAM|ADR|LOC)\//gm, '/');
+  const issuesOf = (text: string, options = {}) => parseFwb(text, options).issues.map((i) => `${i.severity}:${i.code}:${i.path ?? i.ref}`);
+
+  it('reads a ULD rate class type in the rate description', () => {
+    const r = parseFwb(swap(MINIMAL, 'RTD/', 'RTD/1/P1/K12.5/CU/S2BG/W12.5/R75.00/T75.00'));
+    expect(r.issues).toEqual([]);
+    expect(r.message.rateLines[0]?.commodityItemNumber).toBe('2BG');
+    expect(codes(swap(MINIMAL, 'RTD/', 'RTD/1/P1/K12.5/CU/S2BGX/W12.5/R75.00/T75.00'))).toEqual(['error:INVALID_FORMAT']);
+  });
+
+  it('reads the notify party of version 16, whose name stands on the NFY line', () => {
+    const r = parseFwb(swap(V16, 'CVD/', 'NFY/HARBOUR AGENCY\n/QUAY 7\n/GDANSK\n/PL/80001\nCVD/EUR//PP/NVD/NCV/XXX'));
+    expect(r.issues).toEqual([]);
+    expect(r.message.alsoNotify).toMatchObject({ name: ['HARBOUR AGENCY'], address: ['QUAY 7'], place: 'GDANSK', country: 'PL', postCode: '80001' });
+  });
+
+  it('names the one missing line of a version 16 party and still reads the country', () => {
+    // No address line: a line with a state can only be the place line.
+    const noAddress = parseFwb(V16.replace('/KERKSTRAAT 4\n/GENT\n', '/GENT/OV\n'));
+    expect(issuesOf(V16.replace('/KERKSTRAAT 4\n/GENT\n', '/GENT/OV\n'))).toEqual(['error:MISSING_FIELD:shipper.address']);
+    expect(noAddress.message.shipper).toMatchObject({ name: ['FLANDERS LAB SUPPLIES'], address: [], place: 'GENT', state: 'OV', country: 'BE' });
+    // One line of text between the name and the country: read as the address, as its position says.
+    const noPlace = parseFwb(V16.replace('/GENT\n', ''));
+    expect(noPlace.issues.map((i) => i.path)).toEqual(['shipper.place']);
+    expect(noPlace.message.shipper).toMatchObject({ address: ['KERKSTRAAT 4'], country: 'BE' });
+    expect(noPlace.message.shipper?.place).toBeUndefined();
+  });
+
+  it('does not read a reply that quotes an FWB', () => {
+    const r = parseFwb('FMA\nACK/RECEIVED\nFWB/16\n080-76543213BRUWAW/T1K12.5\n');
+    expect(r.ok).toBe(false);
+    expect(r.issues.map((i) => i.code)).toEqual(['NOT_FWB']);
+    expect(r.fields).toEqual([]);
+  });
+
+  it('lets the caller set the severity of a code at one place only', () => {
+    const noAddress = MINIMAL.replace('ADR/KERKSTRAAT 4\n', '');
+    expect(issuesOf(noAddress)).toEqual(['error:MISSING_FIELD:shipper.address']);
+    expect(issuesOf(noAddress, { severities: { 'MISSING_FIELD:shipper.address': 'warning' } })).toEqual(['warning:MISSING_FIELD:shipper.address']);
+    expect(parseFwb(noAddress, { severities: { 'MISSING_FIELD:consignee.address': 'warning' } }).ok).toBe(false);
+    expect(parseFwb(noAddress, { severities: { MISSING_FIELD: 'warning', 'MISSING_FIELD:shipper.address': 'error' } }).ok).toBe(false);
+  });
+
+  it('goes on with common faults under the tolerant settings, and still reports them', () => {
+    const faulty = swap(MINIMAL.replace('ADR/KERKSTRAAT 4\n', ''), 'PPD/', 'OTH/P/MYC10.00MYC5.00\nPPD/WT75.00');
+    expect(parseFwb(faulty).ok).toBe(false);
+    const r = parseFwb(faulty, { severities: TOLERANT_SEVERITIES });
+    expect(r.ok).toBe(true);
+    expect(r.issues.map((i) => `${i.severity}:${i.code}`).sort()).toEqual(['warning:DUPLICATE_OTHER_CHARGE', 'warning:MISSING_FIELD']);
+    // A fault that leaves data unread stays an error.
+    expect(parseFwb(swap(MINIMAL, 'REF/', 'REF/BRUFFNS\n/STRAY LINE'), { severities: TOLERANT_SEVERITIES }).ok).toBe(false);
   });
 });
 
